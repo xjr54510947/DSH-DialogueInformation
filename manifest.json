@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-08T01:51:10.876Z",
   "workspaces": [
     {
       "name": "LearnData",
@@ -8,7 +7,7 @@
         {
           "id": "session-15ba0b8b-0c0c-48b4-b518-981080107c27",
           "createdAt": 1796326304833,
-          "events": 1077
+          "events": 1101
         },
         {
           "id": "9a79b5d0-31f3-4fac-8743-eeb6c9b40349",
