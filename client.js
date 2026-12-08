@@ -122,8 +122,9 @@ window.__ModuleLoader__.load({
               checked: Boolean(s.selected),
               onChange: function (ev) { toggleSession(ws, s.id, ev.target.checked); },
             }),
-            h('span', null, s.id.slice(0, 24)),
-            h('span', { style: styles.muted }, timeText(s.createdAt))
+            h('span', { title: s.title ? s.title + '\n' + s.id : s.id, style: { maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, s.title || (s.blank ? '（空白会话）' : '（无标题对话）')),
+            h('span', { style: styles.muted, title: s.id }, s.id.slice(0, 8)),
+            h('span', { style: styles.muted }, timeText(s.lastPromptAt || s.createdAt))
           );
         }) : null;
         return h('div', { key: ws.name, style: styles.wsItem },

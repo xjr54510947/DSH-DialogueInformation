@@ -67,6 +67,7 @@ function buildState() {
   const workspaces = listWorkspaces().map((ws) => {
     const sessions = listSessions(ws.path).map((s) => ({
       id: s.id,
+      title: s.title || null,
       createdAt: s.createdAt,
       size: s.size,
       mtime: s.mtime,
