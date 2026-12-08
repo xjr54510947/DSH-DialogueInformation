@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-08T01:49:42.655Z",
+  "workspaces": [
+    {
+      "name": "LearnData",
+      "sessions": [
+        {
+          "id": "session-15ba0b8b-0c0c-48b4-b518-981080107c27",
+          "createdAt": 1796326304833,
+          "events": 1
+        },
+        {
+          "id": "9a79b5d0-31f3-4fac-8743-eeb6c9b40349",
+          "createdAt": 1796675136794,
+          "events": 1
+        },
+        {
+          "id": "8f740e98-98bd-4dd9-8e3e-092aaf105181",
+          "createdAt": 1796675136795,
+          "events": 1
+        }
+      ]
+    }
+  ]
+}
