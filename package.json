@@ -1,0 +1,33 @@
+{
+  "name": "dsh-github-sync",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "description": "DSH 插件：把选中的工作区和对话同步到 GitHub 私有仓库",
+  "license": "MIT",
+  "files": [
+    "index.mjs",
+    "client.js",
+    "cordis.patch.yml",
+    "lib"
+  ],
+  "engines": {
+    "dsh": ">=0.2.0"
+  }
+}
