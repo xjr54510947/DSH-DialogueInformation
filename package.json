@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-sync",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "main": "index.mjs",
   "exports": {
@@ -9,25 +9,12 @@
     "./package.json": "./package.json"
   },
   "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-settings"
-      ]
-    }
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-settings"] }
   },
-  "description": "DSH 插件：把选中的工作区和对话同步到 GitHub 私有仓库",
+  "description": "把选中的文件夹和对话备份到自己的 GitHub 仓库，换设备一键恢复",
+  "keywords": ["dsh", "dsh-plugin", "github", "backup", "sync", "session"],
   "license": "MIT",
-  "files": [
-    "index.mjs",
-    "client.js",
-    "cordis.patch.yml",
-    "lib"
-  ],
-  "engines": {
-    "dsh": ">=0.2.0"
-  }
+  "files": ["index.mjs", "client.js", "cordis.patch.yml", "lib", "README.md"],
+  "engines": { "dsh": ">=0.2.0" }
 }

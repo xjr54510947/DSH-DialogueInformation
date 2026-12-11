@@ -1,13 +1,14 @@
 /**
  * dsh-github-sync — Host 半侧插件
  *
- * 提供 /api/github-sync/* 路由，供浏览器侧 UI 读取工作区/会话、勾选、推送、拉取。
+ * 提供 /api/github-sync/* 路由，供浏览器侧 UI 读取目录/会话、选择、推送、拉取、导入。
  * 用自定义 HTTP 路由而不是 typert Remote，避免代码生成步骤，插件可以纯手写。
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { dshHome, listWorkspaces, listSessions } from './lib/paths.mjs';
-import { GitHubClient } from './lib/github.mjs';
+import { GitHubClient, humanizeError } from './lib/github.mjs';
 import { SyncEngine } from './lib/sync.mjs';
 
 export const name = 'dsh-github-sync';
@@ -17,11 +18,32 @@ const CONFIG_DIR = path.join(dshHome(), 'github-sync');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 const LOG_FILE = path.join(CONFIG_DIR, 'sync.log');
 
+function emptyConfig() {
+  return { version: 2, repo: '', branch: 'main', token: '', targets: {}, lastSync: null };
+}
+
+/** 兼容 0.1 的 selection.workspaces 结构：迁移成 targets（带本机路径）。 */
+function migrate(cfg) {
+  if (cfg && cfg.version >= 2 && cfg.targets) return cfg;
+  const out = emptyConfig();
+  out.repo = cfg?.repo || '';
+  out.branch = cfg?.branch || 'main';
+  out.token = cfg?.token || '';
+  out.lastSync = cfg?.lastSync || null;
+  const sel = cfg?.selection?.workspaces || {};
+  const workspaces = listWorkspaces();
+  for (const [name, s] of Object.entries(sel)) {
+    const ws = workspaces.find((w) => w.title === name || path.basename(w.path) === name);
+    if (ws) out.targets[name] = { path: ws.path, sessions: (s && s.sessions) || ['*'] };
+  }
+  return out;
+}
+
 function loadConfig() {
   try {
-    return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    return migrate(JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')));
   } catch {
-    return { repo: '', branch: 'main', token: '', selection: { workspaces: {} }, lastSync: null };
+    return emptyConfig();
   }
 }
 
@@ -37,19 +59,22 @@ function log(line) {
   } catch { /* ignore */ }
 }
 
+/** 接受 owner/repo，也接受整条 https://github.com/owner/repo(.git)。 */
 function splitRepo(repo) {
-  const m = String(repo || '').trim().match(/^([\w.-]+)\/([\w.-]+)$/);
+  const raw = String(repo || '').trim().replace(/\.git$/, '').replace(/\/+$/, '');
+  const m = raw.match(/^([\w.-]+)\/([\w.-]+)$/) ||
+    raw.match(/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)$/i);
   if (!m) return null;
-  return { owner: m[1], repo: m[2] };
+  return { owner: m[1], repo: m[2], full: m[1] + '/' + m[2] };
 }
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 1e6) { reject(new Error('body too large')); req.destroy(); } });
+    req.on('data', (c) => { data += c; if (data.length > 2e6) { reject(new Error('请求体过大')); req.destroy(); } });
     req.on('end', () => {
       if (!data) return resolve({});
-      try { resolve(JSON.parse(data)); } catch (e) { reject(new Error('invalid JSON')); }
+      try { resolve(JSON.parse(data)); } catch { reject(new Error('请求不是合法 JSON')); }
     });
     req.on('error', reject);
   });
@@ -61,37 +86,58 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
+function sanitizeName(name) {
+  return String(name || '').trim().replace(/[\\/:*?"<>|]/g, '-').replace(/^\.+/, '').slice(0, 80);
+}
+
+function buildClient(cfg, override = {}) {
+  const parsed = splitRepo(override.repo ?? cfg.repo);
+  if (!parsed) throw new Error('仓库地址格式应为 owner/name，例如 octocat/hello-world');
+  const token = (override.token ?? cfg.token) || '';
+  if (!token) throw new Error('还没有填写 GitHub Token');
+  return new GitHubClient({
+    owner: parsed.owner,
+    repo: parsed.repo,
+    branch: (override.branch ?? cfg.branch) || 'main',
+    token,
+    ...(process.env.DSH_GITHUB_SYNC_API_BASE ? { apiBase: process.env.DSH_GITHUB_SYNC_API_BASE } : {}),
+  });
+}
+
 function buildState() {
   const cfg = loadConfig();
-  const selection = cfg.selection?.workspaces || {};
-  const workspaces = listWorkspaces().map((ws) => {
-    const sessions = listSessions(ws.path).map((s) => ({
-      id: s.id,
-      title: s.title || null,
-      createdAt: s.createdAt,
-      size: s.size,
-      mtime: s.mtime,
-      selected: (selection[ws.title]?.sessions || []).includes('*') || (selection[ws.title]?.sessions || []).includes(s.id),
-    }));
-    const sel = selection[ws.title];
-    return {
-      name: ws.title,
-      path: ws.path,
-      selected: Boolean(sel),
-      sessions,
-    };
+  const targets = Object.entries(cfg.targets || {}).map(([name, t]) => {
+    const exists = Boolean(t.path) && fs.existsSync(t.path);
+    let sessions = [];
+    if (exists) {
+      sessions = listSessions(t.path).map((s) => ({
+        id: s.id,
+        title: s.title || null,
+        blank: Boolean(s.blank),
+        size: s.size,
+        lastPromptAt: s.lastPromptAt || null,
+        createdAt: s.createdAt || null,
+        selected: (t.sessions || []).includes('*') || (t.sessions || []).includes(s.id),
+      }));
+    }
+    return { name, path: t.path, exists, sessions };
   });
+
   return {
+    version: 2,
     repo: cfg.repo || '',
     branch: cfg.branch || 'main',
     hasToken: Boolean(cfg.token),
     lastSync: cfg.lastSync || null,
-    workspaces,
+    home: os.homedir(),
+    targets,
+    workspaces: listWorkspaces().map((w) => ({ name: w.title, path: w.path })),
   };
 }
 
 async function handle(req, res, routePath) {
   const cfg = loadConfig();
+  const url = new URL(req.url, 'http://localhost');
 
   if (req.method === 'GET' && routePath === '/state') {
     return sendJson(res, 200, buildState());
@@ -99,59 +145,111 @@ async function handle(req, res, routePath) {
 
   if (req.method === 'POST' && routePath === '/config') {
     const body = await readBody(req);
-    if (body.repo !== undefined) cfg.repo = String(body.repo).trim();
+    if (body.repo !== undefined) {
+      const parsed = splitRepo(body.repo);
+      if (body.repo && !parsed) return sendJson(res, 400, { error: '仓库地址格式应为 owner/name，可以粘贴 https://github.com/owner/repo' });
+      cfg.repo = parsed ? parsed.full : '';
+    }
     if (body.branch !== undefined) cfg.branch = String(body.branch).trim() || 'main';
     if (body.token !== undefined && body.token !== '') cfg.token = String(body.token).trim();
-    if (body.repo !== undefined || body.branch !== undefined) {
-      const parsed = splitRepo(cfg.repo);
-      if (!parsed) return sendJson(res, 400, { error: '仓库格式应为 owner/name' });
-    }
+    if (body.clearToken) cfg.token = '';
     saveConfig(cfg);
     log('config updated: ' + cfg.repo + ' branch=' + cfg.branch);
-    return sendJson(res, 200, { ok: true, hasToken: Boolean(cfg.token) });
+    return sendJson(res, 200, { ok: true, hasToken: Boolean(cfg.token), state: buildState() });
   }
 
-  if (req.method === 'POST' && routePath === '/selection') {
+  if (req.method === 'POST' && routePath === '/test') {
     const body = await readBody(req);
-    if (!body.workspaces || typeof body.workspaces !== 'object') {
-      return sendJson(res, 400, { error: '缺少 workspaces' });
+    try {
+      const client = buildClient(cfg, body);
+      const info = await client.testAccess();
+      return sendJson(res, 200, { ok: true, info });
+    } catch (e) {
+      return sendJson(res, 400, { error: humanizeError(e) });
     }
-    cfg.selection = { workspaces: body.workspaces };
+  }
+
+  if (req.method === 'POST' && routePath === '/targets') {
+    const body = await readBody(req);
+    if (!body.targets || typeof body.targets !== 'object') return sendJson(res, 400, { error: '缺少 targets' });
+    const next = {};
+    for (const [rawName, t] of Object.entries(body.targets)) {
+      const name = sanitizeName(rawName);
+      if (!name) return sendJson(res, 400, { error: '同步目录的名字不能为空' });
+      const p = String((t && t.path) || '').trim();
+      if (!p) return sendJson(res, 400, { error: '目录「' + name + '」没有填写本机路径' });
+      if (!path.isAbsolute(p)) return sendJson(res, 400, { error: '目录「' + name + '」需要填写绝对路径，例如 D:\\资料\\' + name });
+      next[name] = { path: path.normalize(p), sessions: Array.isArray(t.sessions) ? t.sessions : ['*'] };
+    }
+    cfg.targets = next;
     saveConfig(cfg);
-    log('selection updated: ' + Object.keys(body.workspaces).join(', '));
-    return sendJson(res, 200, { ok: true });
+    log('targets updated: ' + Object.keys(next).join(', '));
+    return sendJson(res, 200, { ok: true, state: buildState() });
+  }
+
+  if (req.method === 'POST' && routePath === '/remote') {
+    try {
+      const body = await readBody(req);
+      const client = buildClient(cfg, body);
+      const engine = new SyncEngine({ client, config: cfg, log: (l) => log('[engine] ' + l) });
+      const info = await engine.inspectRemote();
+      log('inspect remote: ' + (info.empty ? 'empty' : (info.workspaces || []).map((w) => w.name).join(',')));
+      return sendJson(res, 200, { ok: true, ...info });
+    } catch (e) {
+      return sendJson(res, 400, { error: humanizeError(e) });
+    }
+  }
+
+  if (req.method === 'POST' && routePath === '/import') {
+    const body = await readBody(req);
+    const mapping = body && body.mapping;
+    if (!mapping || typeof mapping !== 'object' || !Object.keys(mapping).length) {
+      return sendJson(res, 400, { error: '请先选择要导入的仓库目录和本机目标文件夹' });
+    }
+    const next = { ...(cfg.targets || {}) };
+    for (const [rawName, p] of Object.entries(mapping)) {
+      const name = sanitizeName(rawName);
+      const abs = String(p || '').trim();
+      if (!name || !abs) return sendJson(res, 400, { error: '导入信息不完整' });
+      if (!path.isAbsolute(abs)) return sendJson(res, 400, { error: '目标文件夹需要绝对路径：' + abs });
+      next[name] = { path: path.normalize(abs), sessions: ['*'] };
+    }
+    cfg.targets = next;
+    saveConfig(cfg);
+
+    try {
+      const client = buildClient(cfg, body);
+      const engine = new SyncEngine({ client, config: cfg, log: (l) => log('[engine] ' + l) });
+      const result = await engine.pull({ names: Object.keys(mapping) });
+      cfg.lastSync = { at: new Date().toISOString(), kind: 'import', summary: { written: result.written.length, skipped: result.skipped.length } };
+      saveConfig(cfg);
+      log('import done: ' + JSON.stringify(cfg.lastSync.summary));
+      return sendJson(res, 200, { ok: true, result, state: buildState() });
+    } catch (e) {
+      log('import failed: ' + (e && e.message));
+      return sendJson(res, 500, { error: humanizeError(e) });
+    }
   }
 
   if (req.method === 'POST' && (routePath === '/push' || routePath === '/pull')) {
-    const parsed = splitRepo(cfg.repo);
-    if (!parsed) return sendJson(res, 400, { error: '请先填写仓库（owner/name）' });
-    if (!cfg.token) return sendJson(res, 400, { error: '请先填写 GitHub Token' });
-    const selected = cfg.selection?.workspaces || {};
-    if (!Object.keys(selected).length) return sendJson(res, 400, { error: '请先勾选要同步的工作区' });
-
-    const client = new GitHubClient({ owner: parsed.owner, repo: parsed.repo, branch: cfg.branch || 'main', token: cfg.token });
-    const engine = new SyncEngine({ client, config: cfg, log: (l) => log('[engine] ' + l) });
     try {
-      const lines = [];
-      const origLog = console.log;
-      const result = routePath === '/push'
-        ? await engine.push({})
-        : await engine.pull({});
-      cfg.lastSync = {
-        at: new Date().toISOString(),
-        kind: routePath.slice(1),
-        summary: result,
-      };
+      const client = buildClient(cfg);
+      const engine = new SyncEngine({ client, config: cfg, log: (l) => log('[engine] ' + l) });
+      const result = routePath === '/push' ? await engine.push({}) : await engine.pull({});
+      const summary = routePath === '/push'
+        ? { pushed: result.pushed, skipped: result.skipped, commit: result.commit, nothing: Boolean(result.nothing) }
+        : { written: result.written.length, skipped: result.skipped.length, empty: Boolean(result.empty) };
+      cfg.lastSync = { at: new Date().toISOString(), kind: routePath.slice(1), summary };
       saveConfig(cfg);
-      log(routePath + ' done: ' + JSON.stringify(result));
-      return sendJson(res, 200, { ok: true, result });
+      log(routePath + ' done: ' + JSON.stringify(summary));
+      return sendJson(res, 200, { ok: true, result: summary, state: buildState() });
     } catch (e) {
       log(routePath + ' failed: ' + (e && e.message));
-      return sendJson(res, 500, { error: (e && e.message) || String(e) });
+      return sendJson(res, 500, { error: humanizeError(e) });
     }
   }
 
-  return sendJson(res, 404, { error: 'unknown endpoint: ' + req.method + ' ' + routePath });
+  return sendJson(res, 404, { error: '未知接口: ' + req.method + ' ' + (url.pathname || '') });
 }
 
 export function apply(ctx) {
@@ -164,7 +262,7 @@ export function apply(ctx) {
         const routePath = url.pathname.slice('/api/github-sync'.length) || '/';
         handle(req, res, routePath).catch((e) => {
           log('unhandled: ' + (e && e.stack));
-          try { sendJson(res, 500, { error: String(e && e.message) }); } catch { /* ignore */ }
+          try { sendJson(res, 500, { error: humanizeError(e) }); } catch { /* ignore */ }
         });
       },
     });

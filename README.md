@@ -1,39 +1,68 @@
 # dsh-github-sync
 
-DeepSeek Harness 插件：在 **设置 → GitHub 同步** 里勾选工作区和对话，同步到你自己的 GitHub 私有仓库，换一台电脑拉取继续用。
+把 DSH 里的**文件夹**和**对话记录**备份到你自己的 GitHub 私有仓库。换电脑、换设备、重装系统，装回插件、填同一个仓库、点「从仓库导入」就全回来了。
 
-## 这个仓库的结构
+每个用户用自己的仓库，数据和代码互不干扰 —— 插件只是工具。
 
-| 路径 | 内容 |
-| --- | --- |
-| `/` 根目录 | 插件代码（可直接被 DSH 插件管理器安装） |
-| `data/` | 同步数据：工作区文件、会话记录、manifest（**私密内容**） |
+## 安装
 
-## 在第二台电脑（Mac）上安装
+```sh
+dsh plugin --profile default add github:<你的用户名>/<仓库名>
 
-1. 在这个私有仓库页面点 **Code → Download ZIP**，解压
-2. 把解压出的文件夹重命名为 `dsh-github-sync`，移动到 `~/.dsh/plugins/`
-3. 打开 DSH → **设置 → 插件 → 添加插件** → 选择「本地目录」，选中刚移动的文件夹 → 安装
-4. 重启 DSH
-5. 打开 **设置 → GitHub 同步**，填写同一个仓库地址和 Token，勾选工作区，点「从 GitHub 拉取」
+# 或从 npm 安装（发布后）
+dsh plugin --profile default add dsh-github-sync
+```
 
-## 在 Windows 上（已装好，仅备查）
+装完重启 DSH，设置页会出现「GitHub 同步」。
 
-插件目录：`%USERPROFILE%\.dsh\plugins\dsh-github-sync`
-通过 junction 链接进 profile 的 node_modules，并在 `cordis.patch.yml` 里插入一行。
+## 三步开始用
 
-## 配置
+1. **准备仓库**：在 GitHub 建一个**私有**仓库（空的也行）。
+2. **建 Token**：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，只选这一个仓库，权限给 `Contents: Read and write`。
+3. **填配置**：插件里粘贴 `owner/repo`（也可以直接粘仓库网址）和 Token，点「测试连接」，绿了就行。
 
-- 仓库：`owner/repo`
-- 分支：`main`
-- Token：Fine-grained，仓库访问选这个仓库，Permissions → Contents = Read and write
+然后添加要同步的文件夹，勾选对话，点「推送到 GitHub」。
 
-配置保存在 `~/.dsh/github-sync/config.json`，日志在 `~/.dsh/github-sync/sync.log`。
+## 仓库里会有什么
 
-## 实现要点
+```
+data/manifest.json                                     清单：仓库里有哪些目录、哪些对话
+data/workspaces/<名字>/<相对路径>                       文件夹里的文件
+data/sessions/<名字>/<会话id>/session.v4.jsonl.zstd     对话记录
+```
 
-- 不用 git 命令，走 GitHub REST Git Data API；Windows / Mac 都不需要额外装东西
-- 会话文件是「一行一帧」的多帧 zstd，插件只重写 header 帧，其余字节原样保留
-- 会话里的 `cwd` 上传时替换为占位符，拉取时按本机路径还原
-- 推送用 git 对象哈希做增量判断；拉取先比对内容再写盘
-- 只增改不删除；空仓库 / 不存在的数据分支会自动初始化
+- 「名字」是仓库里的文件夹名，和本机路径解耦：本机文件夹随便放，换机器也不用改名
+- 对话保持 DSH 原生格式，拉回来能直接在 DSH 里打开
+- 推送**只增改、不删除**：删掉本机文件不会删远端
+
+## 换电脑怎么恢复
+
+1. 装插件，填同一个仓库和 Token
+2. 点「检查仓库内容」
+3. 给每个仓库目录填一个本机目标文件夹（默认建议 `用户目录/dsh-sync/名字`）
+4. 点「导入」—— 文件和对话都会落盘
+5. 到 DSH 里把目标文件夹添加为工作区，对话就出现在会话列表里
+
+## 会跳过什么
+
+- 目录：`.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、`.idea`、`.dsh-sync`、`.DS_Store`、`Thumbs.db`
+- 单个文件超过 90MB
+- 符号链接、空目录
+
+## 安全说明
+
+- Token 保存在本机 `~/.dsh/github-sync/config.json`，**明文**。用 Fine-grained Token 且只授权一个仓库，风险可控
+- 对话记录是**压缩不是加密**：仓库设为私有，别公开
+- 插件只会访问 `api.github.com`
+
+## 卸载
+
+```sh
+dsh plugin --profile default remove dsh-github-sync
+```
+
+本机配置留在 `~/.dsh/github-sync/`，需要的话手动删除。
+
+## License
+
+MIT
